@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 
-namespace BlueMenu;
+namespace AirTray;
 
 public partial class App : System.Windows.Application
 {
@@ -34,7 +34,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _mutex = new Mutex(true, "BlueMenu_SingleInstance_Mutex", out bool createdNew);
+        _mutex = new Mutex(true, "AirTray_SingleInstance_Mutex", out bool createdNew);
         if (!createdNew)
         {
             Shutdown();
@@ -77,7 +77,7 @@ public partial class App : System.Windows.Application
         };
 
         _btService.DevicesChanged += () => Dispatcher.InvokeAsync(async () => await RefreshStateAsync());
-        _btService.StatusMessage += msg => Dispatcher.InvokeAsync(() => _tray?.ShowToast("BlueMenu", msg));
+        _btService.StatusMessage += msg => Dispatcher.InvokeAsync(() => _tray?.ShowToast("AirTray", msg));
 
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
         _pollTimer.Tick += async (_, _) =>

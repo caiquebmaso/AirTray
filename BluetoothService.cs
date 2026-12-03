@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,7 +11,7 @@ using Windows.Devices.Enumeration;
 using Windows.Devices.Radios;
 using Windows.Storage.Streams;
 
-namespace BlueMenu;
+namespace AirTray;
 
 public enum DeviceCategory
 {

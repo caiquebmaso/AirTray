@@ -1,9 +1,9 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace BlueMenu;
+namespace AirTray;
 
 public sealed class TrayIconHelper : IDisposable
 {
@@ -27,7 +27,7 @@ public sealed class TrayIconHelper : IDisposable
         menu.ForeColor = Color.White;
         menu.ShowImageMargin = false;
 
-        var openItem = new ToolStripMenuItem("Abrir BlueMenu (Ctrl+Alt+B)");
+        var openItem = new ToolStripMenuItem("Abrir AirTray (Ctrl+Alt+B)");
         openItem.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
         openItem.Click += (_, _) => LeftClickRequested?.Invoke();
 
@@ -67,7 +67,7 @@ public sealed class TrayIconHelper : IDisposable
         _notifyIcon = new NotifyIcon
         {
             Icon = _currentIcon,
-            Text = "BlueMenu — Bluetooth Rápido",
+            Text = "AirTray — Bluetooth Rápido",
             Visible = true,
             ContextMenuStrip = menu
         };
@@ -84,10 +84,10 @@ public sealed class TrayIconHelper : IDisposable
         _toggleBtItem.Text = radioOn ? "Desligar Bluetooth" : "Ligar Bluetooth";
 
         string tip = !radioOn
-            ? "BlueMenu — Bluetooth desligado"
+            ? "AirTray — Bluetooth desligado"
             : connectedCount > 0 && !string.IsNullOrEmpty(primaryName)
-                ? $"BlueMenu — {primaryName}"
-                : "BlueMenu — Pronto para conectar";
+                ? $"AirTray — {primaryName}"
+                : "AirTray — Pronto para conectar";
 
         if (tip.Length > 63) tip = tip[..63];
         _notifyIcon.Text = tip;

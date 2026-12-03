@@ -1,16 +1,16 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
 
-namespace BlueMenu;
+namespace AirTray;
 
 public sealed class AppSettings
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string AppName = "BlueMenu";
+    private const string AppName = "AirTray";
 
     public bool AutoConnect { get; set; } = true;
     public List<ulong> FavoriteAddresses { get; set; } = new();
@@ -33,7 +33,7 @@ public sealed class AppSettings
 
     private static string SettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "BlueMenu",
+        "AirTray",
         "settings.json");
 
     public static AppSettings Load()
