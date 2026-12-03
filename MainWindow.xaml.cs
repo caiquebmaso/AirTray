@@ -8,6 +8,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace AirTray;
 
@@ -20,14 +21,44 @@ public partial class MainWindow : Window
 
     private readonly BluetoothService _btService;
     private readonly AppSettings _settings;
+    private readonly DispatcherTimer _autoHideTimer;
     private bool _suppressToggleEvents;
     private bool _isScanning;
+    private bool _isFadingOut;
 
     public MainWindow(BluetoothService btService, AppSettings settings)
     {
         InitializeComponent();
         _btService = btService;
         _settings = settings;
+
+        _autoHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _autoHideTimer.Tick += (_, _) =>
+        {
+            if (IsMouseOver || _isScanning)
+            {
+                ResetAutoHideTimer();
+                return;
+            }
+            FadeOutAndHide();
+        };
+
+        MouseEnter += (_, _) =>
+        {
+            _autoHideTimer.Stop();
+            if (_isFadingOut)
+            {
+                _isFadingOut = false;
+                BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(120)));
+                SlideTransform.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty,
+                    new DoubleAnimation(0, TimeSpan.FromMilliseconds(120)));
+            }
+        };
+        MouseLeave += (_, _) =>
+        {
+            if (IsVisible && !_isFadingOut)
+                ResetAutoHideTimer();
+        };
 
         _suppressToggleEvents = true;
         AutoConnectCheck.IsChecked = _settings.AutoConnect;
@@ -67,10 +98,47 @@ public partial class MainWindow : Window
         };
         BeginAnimation(OpacityProperty, fade);
         SlideTransform.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, slide);
+        _isFadingOut = false;
+        ResetAutoHideTimer();
+    }
+
+    private void ResetAutoHideTimer()
+    {
+        _autoHideTimer.Stop();
+        _autoHideTimer.Start();
+    }
+
+    private void FadeOutAndHide()
+    {
+        if (!IsVisible || _isFadingOut) return;
+        _isFadingOut = true;
+        _autoHideTimer.Stop();
+
+        var fade = new DoubleAnimation(Opacity, 0, TimeSpan.FromMilliseconds(350))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
+        };
+        var slide = new DoubleAnimation(0, 8, TimeSpan.FromMilliseconds(350))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (_isFadingOut)
+            {
+                _isFadingOut = false;
+                if (_isScanning) StopScan();
+                Hide();
+            }
+        };
+        BeginAnimation(OpacityProperty, fade);
+        SlideTransform.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, slide);
     }
 
     public void HideFlyout()
     {
+        _autoHideTimer.Stop();
+        _isFadingOut = false;
         if (_isScanning) StopScan();
         Hide();
     }
