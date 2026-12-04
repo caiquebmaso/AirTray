@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -433,8 +434,8 @@ public sealed class BluetoothService : IDisposable
 
             if (device.IsAudio)
             {
-                // Step 1: Use WinRT AudioPlaybackConnection (official Win10 2004+ A2DP connect API)
-                connected = await TryOpenAudioPlaybackConnectionAsync(device);
+                // Step 1: Official Windows Bluetooth Audio driver reconnect (KSPROPERTY_ONESHOT_RECONNECT)
+                connected = BtAudioTopologyConnector.TryOneShot(device.Name, disconnect: false, LogDiag);
 
                 // Step 2: Fallback / wake ACL + ensure Win32 audio service states are enabled
                 if (!connected)
@@ -454,8 +455,7 @@ public sealed class BluetoothService : IDisposable
                     BluetoothSetServiceState(IntPtr.Zero, ref info, HandsfreeGuid, BLUETOOTH_SERVICE_ENABLE);
                     BluetoothSetServiceState(IntPtr.Zero, ref info, AvrcpControllerGuid, BLUETOOTH_SERVICE_ENABLE);
 
-                    // Retry AudioPlaybackConnection after ACL wake
-                    connected = await TryOpenAudioPlaybackConnectionAsync(device);
+                    connected = BtAudioTopologyConnector.TryOneShot(device.Name, disconnect: false, LogDiag);
                 }
             }
             else
@@ -499,6 +499,17 @@ public sealed class BluetoothService : IDisposable
         });
     }
 
+    private static void LogDiag(string msg)
+    {
+        try
+        {
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AirTray");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "connect.log"), $"[{DateTime.Now:HH:mm:ss.fff}] {msg}\n");
+        }
+        catch { }
+    }
+
     private async Task<bool> TryOpenAudioPlaybackConnectionAsync(BtDeviceModel device)
     {
         try
@@ -512,22 +523,43 @@ public sealed class BluetoothService : IDisposable
             }
 
             string selector = AudioPlaybackConnection.GetDeviceSelector();
-            var infos = await DeviceInformation.FindAllAsync(selector, new[] { "System.Devices.Aep.DeviceAddress" });
+            var infos = await DeviceInformation.FindAllAsync(selector, new[] { "System.Devices.Aep.DeviceAddress", "System.Devices.Aep.ContainerId", "System.Devices.ContainerId" });
             string macHex = device.Address.ToString("X12");
+            LogDiag($"TryOpenAudioPlaybackConnectionAsync for {device.Name} ({macHex}): found {infos.Count} audio endpoints");
+            foreach (var i in infos)
+            {
+                LogDiag($"  Endpoint: Name='{i.Name}' Id='{i.Id}'");
+            }
 
             var target = infos.FirstOrDefault(i =>
                 i.Id.Contains(macHex, StringComparison.OrdinalIgnoreCase) ||
                 ParseMacFromProps(i.Properties) == device.Address ||
-                (!string.IsNullOrWhiteSpace(i.Name) && i.Name.Equals(device.Name, StringComparison.OrdinalIgnoreCase)));
+                (!string.IsNullOrWhiteSpace(i.Name) &&
+                 (i.Name.Equals(device.Name, StringComparison.OrdinalIgnoreCase) ||
+                  i.Name.Contains(device.Name, StringComparison.OrdinalIgnoreCase))));
 
-            if (target == null) return false;
+            if (target == null)
+            {
+                LogDiag("  No matching AudioPlaybackConnection endpoint found.");
+                return false;
+            }
 
+            LogDiag($"  Matched endpoint: {target.Name} ({target.Id})");
             var conn = AudioPlaybackConnection.TryCreateFromId(target.Id);
-            if (conn == null) return false;
+            if (conn == null)
+            {
+                LogDiag("  TryCreateFromId returned null.");
+                return false;
+            }
 
-            conn.StateChanged += (_, _) => DevicesChanged?.Invoke();
+            conn.StateChanged += (_, _) =>
+            {
+                LogDiag($"  AudioPlaybackConnection StateChanged: {conn.State}");
+                DevicesChanged?.Invoke();
+            };
             await conn.StartAsync();
             var openResult = await conn.OpenAsync();
+            LogDiag($"  OpenAsync Status={openResult.Status} ExtendedError={openResult.ExtendedError}");
             if (openResult.Status == AudioPlaybackConnectionOpenResultStatus.Success)
             {
                 _audioConnections[device.Address] = conn;
@@ -536,9 +568,9 @@ public sealed class BluetoothService : IDisposable
 
             conn.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
-            // Fallback handled by caller
+            LogDiag($"  Exception: {ex}");
         }
         return false;
     }
@@ -549,6 +581,14 @@ public sealed class BluetoothService : IDisposable
 
         return await Task.Run(async () =>
         {
+            if (device.IsAudio && BtAudioTopologyConnector.TryOneShot(device.Name, disconnect: true, LogDiag))
+            {
+                await Task.Delay(400);
+                var refreshed = GetClassicPairedDevicesWin32().FirstOrDefault(d => d.Address == device.Address);
+                if (refreshed == null || !refreshed.IsConnected)
+                    return true;
+            }
+
             bool closedAudioConn = false;
             if (_audioConnections.TryRemove(device.Address, out var conn))
             {

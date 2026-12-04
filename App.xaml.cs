@@ -47,6 +47,19 @@ public partial class App : System.Windows.Application
             args.SetObserved();
         };
 
+        if (e.Args.Contains("--test-connect", StringComparer.OrdinalIgnoreCase))
+        {
+            var svc = new BluetoothService();
+            await svc.InitializeAsync();
+            var list = await svc.GetPairedDevicesAsync();
+            var target = list.FirstOrDefault(d => d.IsAudio);
+            if (target != null)
+                await svc.ConnectDeviceAsync(target);
+            svc.Dispose();
+            Shutdown();
+            return;
+        }
+
         if (e.Args.Contains("--diag", StringComparer.OrdinalIgnoreCase))
         {
             var svc = new BluetoothService();
