@@ -9,6 +9,7 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
 using Windows.Devices.Radios;
+using Windows.Media.Audio;
 using Windows.Storage.Streams;
 
 namespace AirTray;
@@ -97,6 +98,7 @@ public sealed class BluetoothService : IDisposable
     private readonly ConcurrentDictionary<ulong, DateTime> _visibleDevices = new();
     private readonly ConcurrentDictionary<string, (string Text, DateTime Seen)> _fastPairCache = new();
     private readonly ConcurrentDictionary<string, BtDeviceModel> _discoveredDevices = new();
+    private readonly ConcurrentDictionary<ulong, AudioPlaybackConnection> _audioConnections = new();
     private readonly SemaphoreSlim _autoConnectLock = new(1, 1);
 
     public bool AutoConnectEnabled { get; set; } = true;
@@ -427,29 +429,34 @@ public sealed class BluetoothService : IDisposable
 
         return await Task.Run(async () =>
         {
-            bool anySuccess = false;
+            bool connected = false;
 
-            // Step A: For Classic Audio devices, wake ACL link via WinRT then enable AudioSink + Handsfree
             if (device.IsAudio)
             {
-                try
-                {
-                    using var btDev = await BluetoothDevice.FromBluetoothAddressAsync(device.Address);
-                    if (btDev != null)
-                    {
-                        await btDev.GetRfcommServicesAsync(BluetoothCacheMode.Uncached);
-                    }
-                }
-                catch
-                {
-                    // Continue to Win32 service enable
-                }
+                // Step 1: Use WinRT AudioPlaybackConnection (official Win10 2004+ A2DP connect API)
+                connected = await TryOpenAudioPlaybackConnectionAsync(device);
 
-                var info = CreateDeviceInfoStruct(device.Address);
-                uint r1 = BluetoothSetServiceState(IntPtr.Zero, ref info, AudioSinkGuid, BLUETOOTH_SERVICE_ENABLE);
-                uint r2 = BluetoothSetServiceState(IntPtr.Zero, ref info, HandsfreeGuid, BLUETOOTH_SERVICE_ENABLE);
-                uint r3 = BluetoothSetServiceState(IntPtr.Zero, ref info, AvrcpControllerGuid, BLUETOOTH_SERVICE_ENABLE);
-                anySuccess = r1 == 0 || r2 == 0 || r3 == 0;
+                // Step 2: Fallback / wake ACL + ensure Win32 audio service states are enabled
+                if (!connected)
+                {
+                    try
+                    {
+                        using var btDev = await BluetoothDevice.FromBluetoothAddressAsync(device.Address);
+                        if (btDev != null)
+                        {
+                            await btDev.GetRfcommServicesAsync(BluetoothCacheMode.Uncached);
+                        }
+                    }
+                    catch { }
+
+                    var info = CreateDeviceInfoStruct(device.Address);
+                    BluetoothSetServiceState(IntPtr.Zero, ref info, AudioSinkGuid, BLUETOOTH_SERVICE_ENABLE);
+                    BluetoothSetServiceState(IntPtr.Zero, ref info, HandsfreeGuid, BLUETOOTH_SERVICE_ENABLE);
+                    BluetoothSetServiceState(IntPtr.Zero, ref info, AvrcpControllerGuid, BLUETOOTH_SERVICE_ENABLE);
+
+                    // Retry AudioPlaybackConnection after ACL wake
+                    connected = await TryOpenAudioPlaybackConnectionAsync(device);
+                }
             }
             else
             {
@@ -459,12 +466,12 @@ public sealed class BluetoothService : IDisposable
                     if (btDev != null)
                     {
                         var rf = await btDev.GetRfcommServicesAsync(BluetoothCacheMode.Uncached);
-                        anySuccess = rf.Services.Count > 0;
+                        connected = rf.Services.Count > 0;
                     }
                 }
                 catch { }
 
-                if (!anySuccess)
+                if (!connected)
                 {
                     try
                     {
@@ -472,34 +479,102 @@ public sealed class BluetoothService : IDisposable
                         if (bleDev != null)
                         {
                             var gatt = await bleDev.GetGattServicesAsync(BluetoothCacheMode.Uncached);
-                            anySuccess = gatt.Services.Count > 0;
+                            connected = gatt.Services.Count > 0;
                         }
                     }
                     catch { }
                 }
             }
 
-            // Re-check actual connection state
-            await Task.Delay(600);
-            var refreshed = GetClassicPairedDevicesWin32().FirstOrDefault(d => d.Address == device.Address);
-            if (refreshed != null && refreshed.IsConnected) return true;
-            return anySuccess;
+            // Poll briefly for OS connection state confirmation (TWS earbuds can take 1-2s)
+            for (int i = 0; i < 4; i++)
+            {
+                var refreshed = GetClassicPairedDevicesWin32().FirstOrDefault(d => d.Address == device.Address);
+                if (refreshed != null && refreshed.IsConnected) return true;
+                if (connected) break;
+                await Task.Delay(450);
+            }
+
+            return connected;
         });
+    }
+
+    private async Task<bool> TryOpenAudioPlaybackConnectionAsync(BtDeviceModel device)
+    {
+        try
+        {
+            if (_audioConnections.TryGetValue(device.Address, out var existing))
+            {
+                if (existing.State == AudioPlaybackConnectionState.Opened)
+                    return true;
+                _audioConnections.TryRemove(device.Address, out _);
+                existing.Dispose();
+            }
+
+            string selector = AudioPlaybackConnection.GetDeviceSelector();
+            var infos = await DeviceInformation.FindAllAsync(selector, new[] { "System.Devices.Aep.DeviceAddress" });
+            string macHex = device.Address.ToString("X12");
+
+            var target = infos.FirstOrDefault(i =>
+                i.Id.Contains(macHex, StringComparison.OrdinalIgnoreCase) ||
+                ParseMacFromProps(i.Properties) == device.Address ||
+                (!string.IsNullOrWhiteSpace(i.Name) && i.Name.Equals(device.Name, StringComparison.OrdinalIgnoreCase)));
+
+            if (target == null) return false;
+
+            var conn = AudioPlaybackConnection.TryCreateFromId(target.Id);
+            if (conn == null) return false;
+
+            conn.StateChanged += (_, _) => DevicesChanged?.Invoke();
+            await conn.StartAsync();
+            var openResult = await conn.OpenAsync();
+            if (openResult.Status == AudioPlaybackConnectionOpenResultStatus.Success)
+            {
+                _audioConnections[device.Address] = conn;
+                return true;
+            }
+
+            conn.Dispose();
+        }
+        catch
+        {
+            // Fallback handled by caller
+        }
+        return false;
     }
 
     public async Task<bool> DisconnectDeviceAsync(BtDeviceModel device)
     {
         _manualDisconnectCooldown[device.Address] = DateTime.UtcNow.AddSeconds(60);
 
-        return await Task.Run(() =>
+        return await Task.Run(async () =>
         {
+            bool closedAudioConn = false;
+            if (_audioConnections.TryRemove(device.Address, out var conn))
+            {
+                try
+                {
+                    conn.Dispose();
+                    closedAudioConn = true;
+                }
+                catch { }
+            }
+
+            if (closedAudioConn)
+            {
+                await Task.Delay(400);
+                var refreshed = GetClassicPairedDevicesWin32().FirstOrDefault(d => d.Address == device.Address);
+                if (refreshed == null || !refreshed.IsConnected)
+                    return true;
+            }
+
             var info = CreateDeviceInfoStruct(device.Address);
             uint r1 = BluetoothSetServiceState(IntPtr.Zero, ref info, AudioSinkGuid, BLUETOOTH_SERVICE_DISABLE);
             uint r2 = BluetoothSetServiceState(IntPtr.Zero, ref info, HandsfreeGuid, BLUETOOTH_SERVICE_DISABLE);
             uint r3 = BluetoothSetServiceState(IntPtr.Zero, ref info, HeadsetGuid, BLUETOOTH_SERVICE_DISABLE);
             uint r4 = BluetoothSetServiceState(IntPtr.Zero, ref info, AvrcpControllerGuid, BLUETOOTH_SERVICE_DISABLE);
             uint r5 = BluetoothSetServiceState(IntPtr.Zero, ref info, AvrcpTargetGuid, BLUETOOTH_SERVICE_DISABLE);
-            return r1 == 0 || r2 == 0 || r3 == 0 || r4 == 0 || r5 == 0;
+            return closedAudioConn || r1 == 0 || r2 == 0 || r3 == 0 || r4 == 0 || r5 == 0;
         });
     }
 
@@ -695,6 +770,11 @@ public sealed class BluetoothService : IDisposable
         StopNearbyScan();
         try { _pairedWatcher?.Stop(); } catch { }
         try { _bleWatcher?.Stop(); } catch { }
+        foreach (var conn in _audioConnections.Values)
+        {
+            try { conn.Dispose(); } catch { }
+        }
+        _audioConnections.Clear();
     }
 
     #region Win32 bthprops.cpl P/Invoke

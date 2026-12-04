@@ -208,12 +208,24 @@ public partial class MainWindow : Window
         dev.IsBusy = true;
         PairedList.Items.Refresh();
 
-        if (dev.IsConnected)
-            await _btService.DisconnectDeviceAsync(dev);
-        else
-            await _btService.ConnectDeviceAsync(dev);
+        bool ok;
+        try
+        {
+            if (dev.IsConnected)
+                ok = await _btService.DisconnectDeviceAsync(dev);
+            else
+                ok = await _btService.ConnectDeviceAsync(dev);
+        }
+        finally
+        {
+            dev.IsBusy = false;
+        }
 
         await ReloadDevicesAsync();
+        if (!ok)
+        {
+            HeaderSubtitle.Text = $"Falha ao {(dev.IsConnected ? "desconectar" : "conectar")} {dev.Name}";
+        }
     }
 
     private async void FavoriteToggle_Click(object sender, RoutedEventArgs e)
